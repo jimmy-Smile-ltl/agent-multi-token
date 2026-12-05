@@ -1,9 +1,11 @@
 # agent-multi-token
 
-> **Status: archived (November 2026).** This project is no longer developed. It is published as-is,
-> under the MIT license, in case the design or the code is useful. There is no support, no roadmap,
-> and no guarantee that it still matches the current versions of Claude Code or Codex CLI.
-> Read it as a design document with executable evidence.
+> **Status: archived (December 2026).** Development stopped in November 2026. In December 2026 the
+> two CLIs were split into two independent repositories — **`claude-multi-token`** (`cmt`) and
+> **`codex-multi-token`** (`cxt`) — which now carry the code and its docs. What is left here is the
+> frozen snapshot they were split from: published as-is under the MIT license, kept as a design
+> document with executable evidence. There is no support, no roadmap, and no guarantee that it still
+> matches the current versions of Claude Code or Codex CLI.
 
 Two zero-dependency Node CLIs that turn an AI coding agent's **one global configuration** into a
 **per-path identity**:

@@ -4,6 +4,11 @@
 
 [中文文档 →](./README.zh-CN.md)
 
+> **Moved (December 2026).** This project was split out of the shared checkout into its own
+> repository, **`claude-multi-token`**; the Codex side is its sibling **`codex-multi-token`**.
+> What you are reading in this directory is the frozen copy taken at the split — the project
+> continues in that standalone repository.
+
 > **Status: archived (November 2026).** This project is no longer developed. It is published as-is,
 > under the MIT license, in case the design or the code is useful. There is no support, no roadmap,
 > and no guarantee that it still matches the current versions of Claude Code. Read it as a design
@@ -588,6 +593,357 @@ remember `cmt bind` first.
 ★ This file **can never contain a credential** (`authToken` / `baseUrl` are forbidden — see below),
 so it is **safe to commit**. Everyone on the team runs
 `cmt token add relay-a --token <their own key>` once; the rest is copied.
+
+---
+
+## What the flags actually change
+
+The command surface lists what exists. This section shows **what you see after adding each one**.
+For the full layer-merging rules, see "Config cascade".
+
+### Where a session lands: `--tab` (default) vs `--window`
+
+Same four elements, same session title; the only difference is the first argument to Windows
+Terminal:
+
+| | `cmt run` / `cmt run --tab` | `cmt run --window` |
+|---|---|---|
+| Actual launch | `wt.exe -w cmt new-tab --title … -d <cwd> …` | `wt.exe -w -1 new-tab --title … -d <cwd> …` |
+| Lands in | the window named `cmt`: created if absent, appended to if present | a new window every time |
+| Five launches | 1 window + 5 tabs | 5 separate windows |
+| Title | `cmt:<token> · <cwd tail>` | same |
+| After closing it | the next `cmt run` rebuilds the `cmt` window | affects only that one window |
+| Merge later | — | **no**; the choice exists only at launch |
+
+Precedence: `--window` / `--tab` → `defaults.terminalMode` → built-in `"tab"`.
+If both flags are given, `--window` wins (one launch has one destination).
+
+Three edges worth knowing:
+
+- **`cmt resume` has neither flag.** It launches with the config default — a **tab** under the
+  default config. So a session opened with `--window`, once closed, comes back as a tab in the
+  `cmt` window. The session itself is unchanged (same token, same cwd, `-c`); only the landing
+  spot moves.
+- **Without `wt.exe` there are no tabs.** The fallback is `cmd /c start`; in `tab` mode it warns
+  explicitly that this launch can only open a new window, rather than pretending tabs exist.
+- **The title is not decoration.** `--title` can be overwritten by the program inside;
+  `--suppressApplicationTitle` is what pins `cmt:<token> · <cwd tail>`. Details under
+  "Platform support".
+
+On macOS / Linux, "tab vs window" is whatever the terminal adapter supports (not verified on
+real hardware; see "Platform support").
+
+### Other flags that change the outcome
+
+| Flag | What actually changes | Writes to disk? |
+|---|---|---|
+| `<token>` (positional) | identity → profile directory → session history and config dir | no |
+| `--cwd <p>` | resolves the four elements against that directory; the new terminal starts there | no |
+| `--model <id>` | promotes that model to the head of the priority list **for this launch**; default slots follow | no |
+| `--pick` | interactive `--model`; a one-item list is not prompted; a non-TTY is an error | no |
+| `--pool` | ignores bindings and picks from the token pool; records `lastPick` for the `-c` guard | `pool.json` |
+| `-c` | continues the most recent conversation in the same profile + cwd; a different token is a different profile, so it won't be found | no |
+| `--url <u>` | endpoint override for this launch; `${ENV}` references are evaluated in the new window; userinfo is rejected | no |
+| `--auth-mode token\|key` | injects `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_API_KEY`; the other inherited one is removed | no |
+| `--print` | **does not launch**: prints the four elements, the injected env (masked), inherited vars to be removed, and the full command; still writes a launch script you can rerun by hand | script file |
+| `-- <claude args>` | forwarded verbatim; `cmt run -- --print` is **Claude Code's** `--print` | no |
+| `--config <p>` | reads only that `.cmt.json`, skipping the upward search; a missing file is an error | no |
+| `CMT_UI=plain\|web` | front-end shape: `plain` = line-by-line, no alternate screen; `web` = `cmt ui --web` | no |
+| `cmt ui --web --no-open` | prints the URL without opening a browser | no |
+| `defaults.seed` | `off` / `onboarding` / `full`: how much of the first-run dialogs to seed | config |
+| `defaults.preflight` | whether to run the pre-launch `/models` check; `false` turns it off | config |
+
+Two easy mixes:
+
+- **`--print` is not `-- --print`.** The first is cmt's dry run; the second forwards `--print` to
+  Claude Code's non-interactive print mode, which really starts.
+- **`--model` is not `cmt model use`.** The first affects this launch only; the second writes the
+  config. For a persistent switch, use the latter (or `cmt model next` from Scenario 4).
+
+---
+
+## In practice: five windows, five jobs
+
+A real run on 2026-12-05: five unrelated public-site analysis jobs, one Worker each — five
+tokens, five directories, five separate Windows Terminal windows on one machine. All five
+reached `done` in about 13 minutes, each with evidence (a reproducible source, byte count, MD5,
+container header). This is what the run taught: what cmt guarantees, and what a task brief has
+to guarantee instead.
+
+### 1. Put the brief in a file; the first prompt only points at it
+
+Every Worker was launched with exactly one line:
+
+```
+你是窗口1（pro10 凤凰网视频）的 Worker。先读本目录 TASK.md，然后严格按它执行；自主推进，不要提问。
+```
+("You are the Worker for window 1 — pro10, the 凤凰网 video job. Read TASK.md in this directory
+first, then follow it exactly; work autonomously, do not ask questions.")
+
+The details lived in each directory's `TASK.md`: required reading order, how to claim, phases and
+time boxes (A recon → B source → C downloader → D sample → E docs → F wrap-up), site-specific
+clues, deliverables, hard constraints, Windows traps.
+
+Three direct benefits:
+
+- **Short argv**: a few hundred words of task never enter the command line, so Windows length
+  limits and quoting stay out of the way.
+- **Reviewable**: the brief is a file you can diff before the run and use after it to tell
+  "unfinished" from "went off track".
+- **Reusable**: the five briefs were one template with five instances, differing only in the
+  site's clues.
+
+### 2. One token per window; launch from a script
+
+```bash
+cmt token add w1 --token "${SITE1_KEY}" --base-url https://relay.example.com
+# ... w2 ... w5
+
+cmt run w1 --window --cwd "D:/work/site-1" -- "You are Worker 1. Read TASK.md first..."
+```
+
+The actual launcher ran
+`spawnSync(node, [cmt.js, 'run', token, '--window', '--cwd', dir, '--', prompt])` per job and
+waited **1200 ms** between launches.
+
+- It passes the token **name** — the key stays in `tokens/<name>.json`, out of argv and out of
+  the brief.
+- `cmt run` is **fire-and-forget**: it opens the window and returns without waiting for the
+  Worker. The 1.2 s gap only spaces out window creation and the pre-launch check; it is not job
+  duration.
+- Each window has its own profile, session history, and quota — one key hitting a rate limit or
+  running out of budget does not drag the other four down.
+
+### 3. Keeping five Workers from colliding: directory boundaries + atomic claims
+
+cmt isolates **processes and config**, not the filesystem. Parallel writes to the same file still
+clobber each other, so the brief has to define a protocol:
+
+- each Worker writes only its own `proNN/` directory and its own `claims/`, `status/`,
+  `reports/`, `logs/` under the coordination directory;
+- shared docs are read-only; aggregation is done by a human, serially;
+- claiming is an atomic `mkdir claims/proNN` — if it fails, stop immediately and never overwrite
+  someone else's output;
+- Git is read-only; missing dependencies go into a request file, never installed by the Worker.
+
+None of this comes from cmt — but without it, concurrency is just mutual destruction.
+
+### 4. Monitoring: three views
+
+| What you want to know | Where to look |
+|---|---|
+| Is the window still alive? | `cmt sessions` (`live` / `ended` / `dead` + unread count), or the taskbar titles |
+| How far has it got? | each directory's `status/<proN>.json` (`phase`) and `reports/<proN>.md` |
+| One window's detail | switch to it; the output is still in scrollback |
+
+Titles earn their keep here: all five read `cmt:wN · <directory tail>`, so a glance at the taskbar
+maps token → site. With many more windows, titles stop scaling — `cmt sessions` and the panel's
+attention strip are easier.
+
+### 5. The first command rides the launch; later commands go through the console
+
+Every window in that run ended with exactly two user turns: a short launch prompt (about 60
+characters) and a 50-character re-check command. In the transcript the two look identical — both
+carry `"promptSource": "typed"` and `origin.kind: "human"` — yet they reach the agent by
+different routes. Telling them apart is what makes "send another command to a running window"
+predictable.
+
+| | First command | Later commands |
+|---|---|---|
+| What it is | a launch argument | console input |
+| Delivered by | the launcher: `cmt run … -- "<prompt>"` | a person at the keyboard — or a script writing key events |
+| When | during process creation, before the TUI exists | while the TUI is running |
+| Carried in | the child process's command line | the console input buffer |
+| Verified in | the session's first user turn | the next user turn |
+
+**The first command is argv, not keystrokes.** `cmt run` takes everything after `--` and builds
+the inner `cmt exec` argv; `cmt exec` injects the profile environment and spawns `claude` with
+those arguments. Claude Code treats a positional prompt as its initial prompt and submits it as
+the first user turn at startup — no input box, no keystrokes, no focus. The process table during
+the run showed it directly:
+
+```
+...\claude.exe --name cmt:w1 --permission-mode bypassPermissions "你是窗口1（pro10 凤凰网视频）的 Worker。..."
+```
+
+Three consequences:
+
+- **Keep it short.** It is one command-line argument, so Windows length limits, quoting, and
+  encoding apply. The real brief lives in `TASK.md` (see §1).
+- **The whole machine can read it.** Any process listing shows it. Never put a key, a private
+  URL, or anything you would not paste into a ticket into the launch prompt.
+- **It is submitted exactly once, at startup.** A malformed prompt fails at launch; there is no
+  input box to retry in.
+
+**Later commands have no channel of their own, so they go through the console.** A running
+Claude Code reads only its terminal. cmt deliberately has no keystroke injection and no RPC, and
+`cmt msg send` only files a note that nothing reads until you tell the agent to check it
+(`cmt msg inbox`). A later command therefore arrives one of two ways: someone types it, or the
+OS writes key events into that window's console input buffer. The run used the second.
+
+Each Windows Terminal tab is its own ConPTY; the `cmt exec` node process and its `claude.exe`
+child share it, so attaching to the node process reaches the very input stream the TUI reads. Per
+window, the sequence is:
+
+```text
+FreeConsole()                               # a process owning a console cannot attach elsewhere
+AttachConsole(targetPid)                    # the cmt exec node process
+h = CreateFileW("CONIN$", GENERIC_READ | GENERIC_WRITE, ...)
+for each UTF-16 char c:
+    WriteConsoleInputW(key-down(c), key-up('\0'))   # UnicodeChar carries the text; VK is 0
+Sleep(400)                                  # give the TUI a frame to drain the line
+WriteConsoleInputW(Enter down, Enter up)    # VK 0x0D, UnicodeChar '\r'
+CloseHandle(h); FreeConsole()
+```
+
+Enter is a separate write after a deliberate pause: a burst of characters and the Enter in one
+batch can be consumed out of order, and the submitted line loses its tail. This is an OS-level,
+Windows-only one-off — **not a cmt feature**. Nothing in this repository does it, and cmt does
+not hook Claude Code.
+
+The procedure:
+
+1. **Wait for idle.** The window should sit at an empty prompt. If the agent is mid-turn or the
+   box already holds a draft, injected text joins whatever is there — and submitting then sends
+   more than your command.
+2. **Write the command to a UTF-8 file** — one more layer of quoting and encoding avoided.
+3. **Read the pid from `cmt sessions --json`** (the `pid` field). The plain table prints state /
+   session / token / unread / start / directory — no pid.
+4. **Inject**: `powershell -NoProfile -File inject.ps1 -TargetPid <pid> -TextFile command.txt`;
+   expect `OK chars=N`.
+5. **Verify in the transcript**:
+   `%USERPROFILE%\.claude-multi-token\profiles\<token>\projects\<cwd-slug>\<uuid>.jsonl` — the
+   new user turn's content equals the command and its length equals N. Check **content and
+   length**, not just "something arrived": in the run, w3's turn was 110 characters, not 50 —
+   its input box still held the 60-character launch prompt as a draft, so the command was
+   appended to it. Harmless that time, but the agent received a different instruction than the
+   one sent.
+6. **Repeat per window, re-reading the pid each time.** A pid belongs to a session; after a
+   `resume`, the old one is gone.
+
+Two limits worth remembering: the injector's `OK` means Windows accepted the events, not that
+Claude Code took them — only the transcript proves delivery; and the transcript cannot
+distinguish argv from injection (`promptSource` reads `typed` either way), so judge by turn order
+and content.
+
+**Bringing a window back:**
+
+- **Still open**: switch to it and type — or inject as above. The session is `live`; its context
+  is intact.
+- **Closed or crashed**: find the id (or a prefix) with `cmt sessions`, then `cmt resume <id>` —
+  same token, same cwd, `-c` continues. **It lands in a tab by config default** (see the
+  asymmetry above).
+- **Leave a note**: `cmt msg send <id> "..."` only drops a note in the inbox; nothing acts on it.
+  Delivery = you telling the agent to run `cmt msg inbox`.
+
+### 6. Outcome, gains, and costs
+
+**Gained:**
+
+- Five jobs went from "watch them one after another" to "advance together, collect at the end";
+  the human's job shifted from typing commands to writing briefs and handling exceptions.
+- Token / profile / session-history isolation is structural, not a matter of discipline.
+- Crashes are recoverable: `sessions` + `resume` downgrades "the window is gone" from an incident
+  to a restart.
+- Atomic claims turn a duplicate launch into a harmless failure instead of a duplicate download.
+
+**Paid / learned:**
+
+- **`--window` and `resume` land differently**: the first opens a new window, the second defaults
+  to a tab. For consistency, set `defaults.terminalMode` to `"window"` up front — or accept that
+  a recovered session comes back in the `cmt` window.
+- **Each new profile's first-run gate is manual.** Running unattended with
+  `--permission-mode bypassPermissions` still shows the dangerous-mode confirmation once per new
+  profile. `defaults.seed: "full"` skips the theme and trust dialogs, not that one (see "Skipping
+  the first-run dialogs"). Five profiles meant five manual gates; do not assume zero clicks.
+- **Keys in display reports may be truncated.** `sk…` is a display value, not a credential. Take
+  the full key from wherever the credential is stored, by name; treating the display value as a
+  key only earns a 401.
+- **Disk headroom is a task constraint, not a tool constraint.** At the time, C: had about 16 GB
+  free, below the parallel-run rule's 20 GB floor, so the brief switched media validation to a
+  `Range` prefix sample and allowed full downloads only at ≤5 MB. cmt cannot manage your disk;
+  that constraint belongs in `TASK.md`.
+- **Windows details still bite.** A `.py` with a Unix shebang run via `py` exits silently with 49;
+  Chinese and spaced paths need quotes. Not cmt's fault, but they masquerade as "the Worker did
+  nothing".
+
+### 7. Reusable checklist
+
+- [ ] One directory, one token, one `TASK.md` per job
+- [ ] The first prompt only points at the brief
+- [ ] Later commands: idle prompt first, inject to the `cmt sessions --json` pid, verify the
+  transcript's content and length
+- [ ] Want separate taskbar entries → `--window`; want one window → the default `--tab`
+- [ ] Directory boundaries, shared-doc read-only, atomic claims, no dependency installs — all in
+  the brief
+- [ ] After launch, `cmt sessions` shows N `live`
+- [ ] Collect from `status` / `report`, not from the last line in the window
+- [ ] Budget a manual step for each new profile's first-run gate
+
+---
+
+## Windows or subagents?
+
+Both models fan work out, but they parallelize **different units**. A cmt window is a second
+Claude Code process with its own identity; a subagent is a worker inside one Claude Code session,
+spawned by the session that owns it. Everything else follows from that:
+
+| | A cmt window | A subagent |
+|---|---|---|
+| Identity and quota | its own token → own profile, endpoint and quota | runs on the parent session's token; N agents share one quota |
+| Lifetime | a full session — hours, a transcript on disk, resumable after a crash or reboot | spawned for one task, ends with the parent session |
+| Context | its own window: read it, compact it, keep working in it | isolated context; only the final report returns to the parent |
+| Human control | a terminal you type into: answer, approve, interrupt, take over | steered from the parent conversation; no terminal of its own |
+| Configuration | own cwd, model, permission mode, settings, MCP servers, env | inherits the parent's project, settings and tools; a definition can narrow tools/model, `isolation: "worktree"` gives a separate checkout |
+| Failure domain | separate process and profile — one crash stops one window | inside the parent session — the parent going down takes the whole fan-out with it |
+| Orchestration | you plan, launch, and collect via `status` / `report` | the parent spawns, waits and aggregates |
+
+**What the window model buys** — the reasons to pay for N tokens:
+
+1. **N quotas, not one.** Each window draws on a different key. A key that hits its rate limit,
+   runs dry, or sits behind a relay that goes down takes down exactly one window. Subagents all
+   authenticate as the parent, so ten of them are ten times the load on one key. cmt's whole
+   premise — one machine, one global set of environment variables — is precisely the thing a
+   subagent cannot change.
+2. **Sessions that survive.** A window is a real session with its transcript in its own profile.
+   Close the machine overnight and `cmt resume` brings it back with `-c`. A subagent is a child
+   of one parent session: when the parent ends, the workers end, and what survives is the reports
+   they already returned.
+3. **A human can step into any job.** Switch to one window, answer its question, approve the risky
+   command, or stop it — the other four never notice. A subagent has no terminal; steering it
+   means talking to the parent.
+4. **Independent configuration.** Five windows can run in five directories with five models,
+   permission modes, settings files and MCP servers. Subagents inherit the parent's environment;
+   you can choose their model and narrow their tools, but you are not standing up five independent
+   configurations.
+5. **Fault isolation.** A hung prompt, a broken profile or an OOM in one window is one window's
+   problem. The parent session is a single point of failure for every subagent it owns.
+6. **Audit.** Each window writes its own transcript, and `cmt sessions` reports pid, cwd and state
+   per session. The five-window run was checked from `status` / `report` and transcripts — not by
+   asking an orchestrator to summarize itself.
+
+**What subagents are better at**, and what a window costs:
+
+- **Zero setup.** No second token, no new window, no brief — one line in the session you already
+  have.
+- **Orchestration and aggregation.** The parent fans out, waits and merges the reports; with
+  windows, that bookkeeping is yours (`cmt msg` is a mailbox, not a scheduler).
+- **Context economy.** A subagent's exploration stays in its own context and only the report
+  reaches the parent; every open window carries its full scrollback.
+- **Bounded, mechanical work.** "Find every caller of X", "review these diffs", "run the suite and
+  summarize" — that is a subagent's shape. For parallel *edits*, `isolation: "worktree"` gives
+  each agent its own checkout, without five clones.
+- **The window model's costs are real**: N credentials to keep alive, N briefs to write, directory
+  boundaries and atomic claims to enforce, and a manual collection step at the end.
+
+**Rule of thumb:**
+
+- Different identity, quota, endpoint or directory; work that lasts hours; or a human who needs to
+  intervene → **a window**.
+- Same session, same key, bounded work that ends with a report → **a subagent**.
+- They compose. In the five-window run each Worker owned one site, and a Worker was free to fan out
+  subagents for its own read-only exploration. Windows partition **jobs and quotas**; subagents
+  partition **attention within a job**.
 
 ---
 
@@ -1341,7 +1697,9 @@ path token, the `Host` / `Origin` checks, and a CSP of `default-src 'none'`. Hen
 `cmt`** — created on first use, reused from then on, and rebuilt automatically if you close
 it. So N sessions across N projects are N tabs in one window, each titled
 `cmt:<token> · <cwd tail>`. `--window` uses `-w -1` (always a new window) and keeps the same
-title, which is what you want if you prefer separate windows on separate monitors.
+title, which is what you want if you prefer separate windows on separate monitors. The full
+side-by-side — including where `resume` lands, the no-`wt.exe` fallback, and the other flags that
+change the outcome — is under "What the flags actually change".
 
 Two things about that argv are load-bearing:
 
@@ -1453,6 +1811,9 @@ Deleting `~/.claude-multi-token/` removes the tokens, bindings, and every profil
 - ❌ No token encryption (plaintext JSON, warned above)
 - ❌ No installing or updating Claude Code itself (that's "Step 0", and it's yours to do)
 - ❌ No modification of Claude Code itself, no hooking its internals
+- ❌ No keystroke injection into a running window and no RPC. cmt opens the window and prepares
+  its environment; typing into it is the terminal's job. (The five-window practice section shows
+  an OS-level injector — outside cmt, Windows-only.)
 - ❌ **No balance API, because there isn't one.** `cmt usage` reads *your local transcripts* — it
   never asks the relay anything. The only outbound requests are the ones you trigger:
   `cmt pool check` sends one minimal request per key (that costs a little money), and `cmt exec`

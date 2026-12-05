@@ -4,6 +4,11 @@
 
 [中文文档 →](./README.zh-CN.md)
 
+> **Moved (December 2026).** This project was split out of the shared checkout into its own
+> repository, **`codex-multi-token`**; the Claude Code side is its sibling **`claude-multi-token`**.
+> What you are reading in this directory is the frozen copy taken at the split — the project
+> continues in that standalone repository.
+
 > **Status: archived (November 2026).** This project is no longer developed. It is published as-is,
 > under the MIT license, in case the design or the code is useful. There is no support, no roadmap,
 > and no guarantee that it still matches the current versions of Codex CLI. Read it as a design
